@@ -1,0 +1,28 @@
+[package]
+name = "njson-viewer"
+version = "0.1.0"
+edition = "2024"
+description = "Local JSON viewer, diff and aggregation desktop application"
+build = "build.rs"
+
+[dependencies]
+eframe = { version = "0.36.1", features = ["persistence"] }
+encoding_rs = "0.8"
+json-strip-comments = "3.1"
+rfd = "0.15"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+
+[build-dependencies]
+winresource = "0.1"
+
+[package.metadata.bundle]
+name = "nJSON-Viewer"
+identifier = "com.njsonviewer.app"
+icon = ["assets/macos/icon_*.png"]
+category = "public.app-category.developer-tools"
+short_description = "JSON viewer, diff and aggregation desktop application"
+
+[profile.release]
+lto = "thin"
+strip = true
