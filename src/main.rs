@@ -3,15 +3,21 @@
 mod app;
 mod diff;
 mod document;
+mod language;
 mod stats;
 
 use app::NJsonApp;
 use eframe::egui;
+use language::Language;
 
 fn main() -> eframe::Result {
+    let language = Language::system();
     let icon =
         eframe::icon_data::from_png_bytes(include_bytes!("../assets/app-icon-flat-1024.png"))
-            .expect("アプリアイコンの読み込みに失敗しました");
+            .expect(language.text(
+                "アプリアイコンの読み込みに失敗しました",
+                "Failed to load the app icon",
+            ));
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("nJSON-Viewer")
@@ -25,6 +31,6 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "nJSON-Viewer",
         options,
-        Box::new(|cc| Ok(Box::new(NJsonApp::new(cc)))),
+        Box::new(move |cc| Ok(Box::new(NJsonApp::new(cc, language)))),
     )
 }

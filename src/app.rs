@@ -1,5 +1,6 @@
 use crate::diff::{self, Difference, DifferenceKind};
 use crate::document::{self, JsonDocument};
+use crate::language::Language;
 use crate::stats::{self, Aggregate, ArrayInfo, JsonStats};
 use eframe::egui::{self, Color32, RichText};
 use serde_json::Value;
@@ -47,12 +48,16 @@ impl DocumentPane {
         self.refresh_search();
     }
 
-    fn parse_input(&mut self, name: &str) {
+    fn parse_input(&mut self, name: &str, language: Language) {
         if self.input.trim().is_empty() {
-            self.error = Some("JSONを貼り付けてください。".to_owned());
+            self.error = Some(
+                language
+                    .text("JSONを貼り付けてください。", "Paste some JSON first.")
+                    .to_owned(),
+            );
             return;
         }
-        match document::parse_text(name, self.input.clone()) {
+        match document::parse_text(name, self.input.clone(), language) {
             Ok(document) => self.set_document(document),
             Err(error) => self.error = Some(error),
         }
@@ -81,6 +86,7 @@ impl DocumentPane {
 }
 
 pub struct NJsonApp {
+    language: Language,
     tab: Tab,
     viewer: DocumentPane,
     diff_left: DocumentPane,
@@ -100,9 +106,10 @@ pub struct NJsonApp {
 }
 
 impl NJsonApp {
-    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, language: Language) -> Self {
         install_japanese_font(&cc.egui_ctx);
         let mut app = Self {
+            language,
             tab: Tab::Viewer,
             viewer: DocumentPane::default(),
             diff_left: DocumentPane::default(),
@@ -135,21 +142,26 @@ impl NJsonApp {
     }
 
     fn open_into_viewer(&mut self, path: &Path) {
-        match document::load_file(path) {
+        let language = self.language;
+        match document::load_file(path, language) {
             Ok(document) => {
                 self.viewer.set_document(document);
                 self.viewer_paste_visible = false;
                 self.viewer_source_visible = false;
                 self.selected_array = 0;
                 self.selected_field = 0;
-                self.status = Some("ファイルを読み込みました。".to_owned());
+                self.status = Some(
+                    language
+                        .text("ファイルを読み込みました。", "File loaded.")
+                        .to_owned(),
+                );
             }
             Err(error) => self.viewer.error = Some(error),
         }
     }
 
     fn open_into_diff(&mut self, path: &Path, left: bool) {
-        match document::load_file(path) {
+        match document::load_file(path, self.language) {
             Ok(document) => {
                 if left {
                     self.diff_left.set_document(document);
@@ -171,9 +183,10 @@ impl NJsonApp {
     }
 
     fn pick_file(&mut self, target: Tab, left: bool) {
+        let language = self.language;
         if let Some(path) = rfd::FileDialog::new()
             .add_filter("JSON", &["json", "jsonc"])
-            .add_filter("すべてのファイル", &["*"])
+            .add_filter(language.text("すべてのファイル", "All files"), &["*"])
             .pick_file()
         {
             if target == Tab::Diff {
@@ -204,6 +217,7 @@ impl NJsonApp {
     }
 
     fn handle_dropped_files(&mut self, ctx: &egui::Context) {
+        let language = self.language;
         let paths: Vec<PathBuf> = ctx.input(|input| {
             input
                 .raw
@@ -230,7 +244,12 @@ impl NJsonApp {
                 } else {
                     self.open_into_diff(&paths[0], true);
                     self.status = Some(
-                        "左側へ読み込みました。右側にもファイルをドロップしてください。".to_owned(),
+                        language
+                            .text(
+                                "左側へ読み込みました。右側にもファイルをドロップしてください。",
+                                "File loaded on the left. Drop another file on the right.",
+                            )
+                            .to_owned(),
                     );
                 }
             }
@@ -239,6 +258,7 @@ impl NJsonApp {
     }
 
     fn handle_viewer_shortcuts(&mut self, ctx: &egui::Context) {
+        let language = self.language;
         if self.tab != Tab::Viewer {
             return;
         }
@@ -257,11 +277,19 @@ impl NJsonApp {
             });
             if let Some(text) = pasted {
                 self.viewer.input = text;
-                self.viewer.parse_input("貼り付けたJSON");
+                self.viewer
+                    .parse_input(language.text("貼り付けたJSON", "Pasted JSON"), language);
                 if self.viewer.document.is_some() {
                     self.selected_array = 0;
                     self.selected_field = 0;
-                    self.status = Some("クリップボードのJSONを読み込みました。".to_owned());
+                    self.status = Some(
+                        language
+                            .text(
+                                "クリップボードのJSONを読み込みました。",
+                                "JSON loaded from the clipboard.",
+                            )
+                            .to_owned(),
+                    );
                 } else {
                     self.viewer_paste_visible = true;
                 }
@@ -270,6 +298,7 @@ impl NJsonApp {
     }
 
     fn handle_diff_shortcuts(&mut self, ctx: &egui::Context) {
+        let language = self.language;
         if self.tab != Tab::Diff || self.diff_results_visible {
             return;
         }
@@ -303,11 +332,7 @@ impl NJsonApp {
                 &mut self.diff_right
             };
             pane.input = text;
-            pane.parse_input(if use_left {
-                "比較元（左）"
-            } else {
-                "比較先（右）"
-            });
+            pane.parse_input(diff_side_title(language, use_left), language);
             if pane.error.is_none() {
                 if use_left {
                     self.diff_left_paste_visible = false;
@@ -324,6 +349,7 @@ impl NJsonApp {
     }
 
     fn top_bar(&mut self, ui: &mut egui::Ui) {
+        let language = self.language;
         ui.allocate_ui_with_layout(
             egui::vec2(ui.available_width(), 48.0),
             egui::Layout::left_to_right(egui::Align::Center),
@@ -331,9 +357,9 @@ impl NJsonApp {
                 ui.add_space(8.0);
                 ui.spacing_mut().item_spacing.x = 8.0;
                 for (tab, label) in [
-                    (Tab::Viewer, "JSON表示"),
-                    (Tab::Diff, "差分比較"),
-                    (Tab::Stats, "集計・統計"),
+                    (Tab::Viewer, language.text("JSON表示", "JSON Viewer")),
+                    (Tab::Diff, language.text("差分比較", "Compare")),
+                    (Tab::Stats, language.text("集計・統計", "Statistics")),
                 ] {
                     if header_tab_button(ui, self.tab == tab, label).clicked() {
                         self.tab = tab;
@@ -345,30 +371,40 @@ impl NJsonApp {
     }
 
     fn viewer_ui(&mut self, root: &mut egui::Ui) {
+        let language = self.language;
         egui::CentralPanel::default().show(root, |ui| {
             if self.viewer.document.is_none() {
                 if self.viewer_paste_visible {
                     ui.group(|ui| {
-                        ui.heading("貼り付けたJSONを確認");
-                        ui.label("JSONを修正してから再解析できます。");
+                        ui.heading(language.text("貼り付けたJSONを確認", "Review pasted JSON"));
+                        ui.label(language.text(
+                            "JSONを修正してから再解析できます。",
+                            "Edit the JSON and parse it again.",
+                        ));
                         json_text_editor(
                             ui,
                             &mut self.viewer.input,
                             "viewer_paste_scroll",
                             300.0,
                             12,
-                            "ここにJSONを貼り付けてください",
+                            language.text("ここにJSONを貼り付けてください", "Paste JSON here"),
                         );
                         ui.horizontal(|ui| {
-                            if ui.button("再解析して表示").clicked() {
-                                self.viewer.parse_input("貼り付けたJSON");
+                            if ui
+                                .button(language.text("再解析して表示", "Parse and show"))
+                                .clicked()
+                            {
+                                self.viewer.parse_input(
+                                    language.text("貼り付けたJSON", "Pasted JSON"),
+                                    language,
+                                );
                                 if self.viewer.document.is_some() {
                                     self.viewer_paste_visible = false;
                                     self.selected_array = 0;
                                     self.selected_field = 0;
                                 }
                             }
-                            if ui.button("キャンセル").clicked() {
+                            if ui.button(language.text("キャンセル", "Cancel")).clicked() {
                                 self.viewer.clear();
                                 self.viewer_paste_visible = false;
                             }
@@ -376,7 +412,8 @@ impl NJsonApp {
                     });
                     show_messages(ui, &self.viewer);
                 } else {
-                    let response = json_drop_zone(ui);
+                    show_messages(ui, &self.viewer);
+                    let response = json_drop_zone(ui, language);
                     if response.clicked() {
                         self.pick_file(Tab::Viewer, true);
                     }
@@ -385,16 +422,22 @@ impl NJsonApp {
             }
 
             let document_name = self.viewer.document.as_ref().unwrap().name.clone();
-            let summary = type_summary(&self.viewer.document.as_ref().unwrap().value);
+            let summary = type_summary(&self.viewer.document.as_ref().unwrap().value, language);
             let mut open_another = false;
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.strong(document_name);
                 ui.label(summary);
                 ui.separator();
-                if ui.button("入力内容を編集").clicked() {
+                if ui
+                    .button(language.text("入力内容を編集", "Edit source"))
+                    .clicked()
+                {
                     self.viewer_source_visible = !self.viewer_source_visible;
                 }
-                if ui.button("別のJSONを開く").clicked() {
+                if ui
+                    .button(language.text("別のJSONを開く", "Open another JSON"))
+                    .clicked()
+                {
                     open_another = true;
                 }
             });
@@ -409,8 +452,11 @@ impl NJsonApp {
             if self.viewer_source_visible {
                 ui.group(|ui| {
                     ui.horizontal(|ui| {
-                        ui.strong("入力内容（編集可能・元ファイルは上書きしません）");
-                        if ui.button("閉じる").clicked() {
+                        ui.strong(language.text(
+                            "入力内容（編集可能・元ファイルは上書きしません）",
+                            "Source text (edits stay in the app)",
+                        ));
+                        if ui.button(language.text("閉じる", "Close")).clicked() {
                             self.viewer_source_visible = false;
                         }
                     });
@@ -420,16 +466,21 @@ impl NJsonApp {
                         "viewer_source_scroll",
                         260.0,
                         12,
-                        "JSONテキスト",
+                        language.text("JSONテキスト", "JSON text"),
                     );
-                    if ui.button("編集内容を再解析して表示").clicked() {
+                    if ui
+                        .button(language.text("編集内容を再解析して表示", "Parse and show edits"))
+                        .clicked()
+                    {
                         let name = self
                             .viewer
                             .document
                             .as_ref()
                             .map(|document| document.name.clone())
-                            .unwrap_or_else(|| "編集したJSON".to_owned());
-                        self.viewer.parse_input(&name);
+                            .unwrap_or_else(|| {
+                                language.text("編集したJSON", "Edited JSON").to_owned()
+                            });
+                        self.viewer.parse_input(&name, language);
                         if self.viewer.error.is_none() {
                             self.viewer_source_visible = false;
                             self.selected_array = 0;
@@ -453,34 +504,41 @@ impl NJsonApp {
                         "root",
                         "$",
                         &document.value,
-                        &self.viewer.search,
-                        self.viewer.case_sensitive,
-                        current.as_deref(),
+                        TreeSearch {
+                            query: &self.viewer.search,
+                            case_sensitive: self.viewer.case_sensitive,
+                            current: current.as_deref(),
+                        },
+                        language,
                     );
                 });
         });
     }
 
     fn search_bar(&mut self, ui: &mut egui::Ui) {
+        let language = self.language;
         let old_search = self.viewer.search.clone();
         let old_case = self.viewer.case_sensitive;
-        ui.horizontal(|ui| {
-            ui.label("検索:");
+        ui.horizontal_wrapped(|ui| {
+            ui.label(language.text("検索:", "Search:"));
             ui.add(
                 egui::TextEdit::singleline(&mut self.viewer.search)
                     .desired_width(260.0)
-                    .hint_text("キー名または値"),
+                    .hint_text(language.text("キー名または値", "Key or value")),
             );
-            ui.checkbox(&mut self.viewer.case_sensitive, "大文字・小文字を区別");
+            ui.checkbox(
+                &mut self.viewer.case_sensitive,
+                language.text("大文字・小文字を区別", "Match case"),
+            );
             if !self.viewer.matches.is_empty() {
-                if ui.button("◀ 前").clicked() {
+                if ui.button(language.text("◀ 前", "◀ Prev")).clicked() {
                     self.viewer.current_match = if self.viewer.current_match == 0 {
                         self.viewer.matches.len() - 1
                     } else {
                         self.viewer.current_match - 1
                     };
                 }
-                if ui.button("次 ▶").clicked() {
+                if ui.button(language.text("次 ▶", "Next ▶")).clicked() {
                     self.viewer.current_match =
                         (self.viewer.current_match + 1) % self.viewer.matches.len();
                 }
@@ -491,7 +549,7 @@ impl NJsonApp {
                     self.viewer.matches[self.viewer.current_match]
                 ));
             } else if !self.viewer.search.is_empty() {
-                ui.label("一致なし");
+                ui.label(language.text("一致なし", "No matches"));
             }
         });
         if old_search != self.viewer.search || old_case != self.viewer.case_sensitive {
@@ -500,13 +558,19 @@ impl NJsonApp {
     }
 
     fn diff_ui(&mut self, root: &mut egui::Ui) {
+        let language = self.language;
         let ctx = root.ctx().clone();
         egui::CentralPanel::default().show(root, |ui| {
             if !self.diff_results_visible {
-                ui.heading("比較する2つのJSONを選択");
-                ui.label(format!(
-                    "各エリアをクリック、ファイルをドロップ、または{SHORTCUT_MODIFIER}+Vで入力します。左右が揃うと自動比較します。"
-                ));
+                ui.heading(language.text("比較する2つのJSONを選択", "Choose two JSON inputs to compare"));
+                ui.label(match language {
+                    Language::Japanese => format!(
+                        "各エリアをクリック、ファイルをドロップ、または{SHORTCUT_MODIFIER}+Vで入力します。左右が揃うと自動比較します。"
+                    ),
+                    Language::English => format!(
+                        "Click either area, drop a file, or paste with {SHORTCUT_MODIFIER}+V. Comparison starts when both inputs are ready."
+                    ),
+                });
                 ui.add_space(10.0);
                 let mut open_left = false;
                 let mut open_right = false;
@@ -515,15 +579,17 @@ impl NJsonApp {
                 ui.columns(2, |columns| {
                     (open_left, parsed_left) = diff_source_card(
                         &mut columns[0],
-                        "比較元（左）",
+                        true,
                         &mut self.diff_left,
                         &mut self.diff_left_paste_visible,
+                        language,
                     );
                     (open_right, parsed_right) = diff_source_card(
                         &mut columns[1],
-                        "比較先（右）",
+                        false,
                         &mut self.diff_right,
                         &mut self.diff_right_paste_visible,
+                        language,
                     );
                 });
                 if open_left {
@@ -543,37 +609,46 @@ impl NJsonApp {
                 .document
                 .as_ref()
                 .map(|document| document.name.as_str())
-                .unwrap_or("左側");
+                .unwrap_or(language.text("左側", "Left"));
             let right_name = self
                 .diff_right
                 .document
                 .as_ref()
                 .map(|document| document.name.as_str())
-                .unwrap_or("右側");
-            ui.horizontal(|ui| {
-                ui.heading("差分結果");
+                .unwrap_or(language.text("右側", "Right"));
+            ui.horizontal_wrapped(|ui| {
+                ui.heading(language.text("差分結果", "Comparison results"));
                 ui.label(format!("{left_name}  →  {right_name}"));
-                if ui.button("比較対象を変更").clicked() {
+                if ui.button(language.text("比較対象を変更", "Change inputs")).clicked() {
                     self.diff_results_visible = false;
                 }
-                if ui.button("概要をコピー").clicked() {
-                    ctx.copy_text(diff_summary_text(&self.differences));
+                if ui.button(language.text("概要をコピー", "Copy summary")).clicked() {
+                    ctx.copy_text(diff_summary_text(&self.differences, language));
                 }
             });
 
             let summary = diff::summarize(&self.differences);
-            ui.horizontal(|ui| {
-                ui.strong(format!("差分合計 {}件", self.differences.len()));
+            ui.horizontal_wrapped(|ui| {
+                let total = self.differences.len();
+                ui.strong(match language {
+                    Language::Japanese => format!("差分合計 {total}件"),
+                    Language::English => format!("Total differences: {total}"),
+                });
                 ui.separator();
-                ui.label(RichText::new(format!("追加 {}", summary.added)).color(added_color()));
-                ui.label(RichText::new(format!("削除 {}", summary.removed)).color(removed_color()));
-                ui.label(RichText::new(format!("変更 {}", summary.changed)).color(changed_color()));
+                for (kind, count) in [
+                    (DifferenceKind::Added, summary.added),
+                    (DifferenceKind::Removed, summary.removed),
+                    (DifferenceKind::Changed, summary.changed),
+                ] {
+                    let (label, color) = difference_style(kind, language);
+                    ui.label(RichText::new(format!("{label} {count}")).color(color));
+                }
                 ui.separator();
-                ui.label("表示:");
-                ui.selectable_value(&mut self.diff_filter, DiffFilter::All, "すべて");
-                ui.selectable_value(&mut self.diff_filter, DiffFilter::Added, "追加");
-                ui.selectable_value(&mut self.diff_filter, DiffFilter::Removed, "削除");
-                ui.selectable_value(&mut self.diff_filter, DiffFilter::Changed, "変更");
+                ui.label(language.text("表示:", "Show:"));
+                ui.selectable_value(&mut self.diff_filter, DiffFilter::All, language.text("すべて", "All"));
+                ui.selectable_value(&mut self.diff_filter, DiffFilter::Added, language.text("追加", "Added"));
+                ui.selectable_value(&mut self.diff_filter, DiffFilter::Removed, language.text("削除", "Removed"));
+                ui.selectable_value(&mut self.diff_filter, DiffFilter::Changed, language.text("変更", "Changed"));
             });
             ui.separator();
 
@@ -599,17 +674,17 @@ impl NJsonApp {
                             .zip(self.diff_right.document.as_ref())
                             .is_some_and(|(left, right)| left.source == right.source);
                         ui.vertical_centered(|ui| {
-                            ui.heading("JSONデータとしては同一です");
+                            ui.heading(language.text("JSONデータとしては同一です", "The JSON values are identical"));
                             if sources_equal {
-                                ui.label("入力テキストも同一です。");
+                                ui.label(language.text("入力テキストも同一です。", "The source text also matches."));
                             } else {
                                 ui.label(
-                                    "空白、改行、プロパティ順など、JSON値に影響しない記述だけが異なります。",
+                                    language.text("空白、改行、プロパティ順など、JSON値に影響しない記述だけが異なります。", "Only details such as whitespace or property order differ."),
                                 );
                             }
                         });
                     } else {
-                        ui.label("この条件に該当する差分はありません。");
+                        ui.label(language.text("この条件に該当する差分はありません。", "No differences match this filter."));
                     }
                 });
                 return;
@@ -622,11 +697,11 @@ impl NJsonApp {
                 .position(|index| *index == self.current_difference)
                 .unwrap_or(0);
             ui.horizontal(|ui| {
-                if ui.button("◀ 前の差分").clicked() {
+                if ui.button(language.text("◀ 前の差分", "◀ Previous change")).clicked() {
                     self.current_difference =
                         visible[(position + visible.len() - 1) % visible.len()];
                 }
-                if ui.button("次の差分 ▶").clicked() {
+                if ui.button(language.text("次の差分 ▶", "Next change ▶")).clicked() {
                     self.current_difference = visible[(position + 1) % visible.len()];
                 }
                 ui.label(format!("{}/{}", position + 1, visible.len()));
@@ -642,18 +717,14 @@ impl NJsonApp {
                         .striped(true)
                         .min_col_width(150.0)
                         .show(ui, |ui| {
-                            ui.strong("種別");
-                            ui.strong("JSONパス");
-                            ui.strong("比較元（左）");
-                            ui.strong("比較先（右）");
+                            ui.strong(language.text("種別", "Type"));
+                            ui.strong(language.text("JSONパス", "JSON path"));
+                            ui.strong(diff_side_title(language, true));
+                            ui.strong(diff_side_title(language, false));
                             ui.end_row();
                             for index in visible {
                                 let item = &self.differences[index];
-                                let (label, color) = match item.kind {
-                                    DifferenceKind::Added => ("追加", added_color()),
-                                    DifferenceKind::Removed => ("削除", removed_color()),
-                                    DifferenceKind::Changed => ("変更", changed_color()),
-                                };
+                                let (label, color) = difference_style(item.kind, language);
                                 let selected = index == self.current_difference;
                                 if ui
                                     .selectable_label(selected, RichText::new(label).color(color))
@@ -663,7 +734,7 @@ impl NJsonApp {
                                 }
                                 let response = ui.selectable_label(selected, &item.path);
                                 response.context_menu(|ui| {
-                                    if ui.button("JSONパスをコピー").clicked() {
+                                    if ui.button(language.text("JSONパスをコピー", "Copy JSON path")).clicked() {
                                         ui.ctx().copy_text(item.path.clone());
                                         ui.close();
                                     }
@@ -678,33 +749,41 @@ impl NJsonApp {
     }
 
     fn stats_ui(&mut self, root: &mut egui::Ui) {
+        let language = self.language;
         egui::CentralPanel::default().show(root, |ui| {
             let Some(document) = self.viewer.document.as_ref() else {
                 ui.centered_and_justified(|ui| {
-                    ui.label("先に「JSON表示」タブでJSONを読み込んでください。");
+                    ui.label(language.text(
+                        "先に「JSON表示」タブでJSONを読み込んでください。",
+                        "Load JSON in the JSON Viewer tab first.",
+                    ));
                 });
                 return;
             };
-            ui.heading(format!("集計・統計 — {}", document.name));
+            ui.heading(format!(
+                "{} — {}",
+                language.text("集計・統計", "Statistics"),
+                document.name
+            ));
             let data_stats = stats::calculate_stats(&document.value);
-            stats_summary(ui, &data_stats);
+            stats_summary(ui, &data_stats, language);
             ui.separator();
 
             let arrays = stats::find_arrays(&document.value);
-            ui.heading("配列の集計");
+            ui.heading(language.text("配列の集計", "Array aggregation"));
             if arrays.is_empty() {
-                ui.label("配列がありません。");
+                ui.label(language.text("配列がありません。", "No arrays found."));
             } else {
                 self.selected_array = self.selected_array.min(arrays.len() - 1);
-                egui::ComboBox::from_label("配列")
-                    .selected_text(array_label(&arrays[self.selected_array]))
+                egui::ComboBox::from_label(language.text("配列", "Array"))
+                    .selected_text(array_label(&arrays[self.selected_array], language))
                     .show_ui(ui, |ui| {
                         for (index, array) in arrays.iter().enumerate() {
                             if ui
                                 .selectable_value(
                                     &mut self.selected_array,
                                     index,
-                                    array_label(array),
+                                    array_label(array, language),
                                 )
                                 .changed()
                             {
@@ -714,10 +793,13 @@ impl NJsonApp {
                     });
                 let array = &arrays[self.selected_array];
                 if array.numeric_fields.is_empty() {
-                    ui.label("この配列の直下に数値項目を持つオブジェクトはありません。");
+                    ui.label(language.text(
+                        "この配列の直下に数値項目を持つオブジェクトはありません。",
+                        "This array contains no objects with numeric fields.",
+                    ));
                 } else {
                     self.selected_field = self.selected_field.min(array.numeric_fields.len() - 1);
-                    egui::ComboBox::from_label("数値項目")
+                    egui::ComboBox::from_label(language.text("数値項目", "Numeric field"))
                         .selected_text(&array.numeric_fields[self.selected_field])
                         .show_ui(ui, |ui| {
                             for (index, field) in array.numeric_fields.iter().enumerate() {
@@ -729,19 +811,19 @@ impl NJsonApp {
                             value,
                             &array.numeric_fields[self.selected_field],
                         );
-                        aggregate_summary(ui, &aggregate);
+                        aggregate_summary(ui, &aggregate, language);
                     }
                 }
             }
 
             ui.separator();
-            ui.heading("キーの出現件数");
+            ui.heading(language.text("キーの出現件数", "Key frequencies"));
             egui::ScrollArea::vertical()
                 .max_height(260.0)
                 .show(ui, |ui| {
                     egui::Grid::new("key_counts").striped(true).show(ui, |ui| {
-                        ui.strong("キー");
-                        ui.strong("件数");
+                        ui.strong(language.text("キー", "Key"));
+                        ui.strong(language.text("件数", "Count"));
                         ui.end_row();
                         for (key, count) in &data_stats.keys {
                             ui.label(key);
@@ -764,11 +846,15 @@ impl eframe::App for NJsonApp {
         self.handle_dropped_files(&ctx);
         self.handle_viewer_shortcuts(&ctx);
         self.handle_diff_shortcuts(&ctx);
-        self.top_bar(ui);
-        if let Some(message) = self.status.take() {
-            ui.colored_label(Color32::from_rgb(70, 150, 220), message);
-            ui.separator();
-        }
+        egui::Frame::new()
+            .fill(ui.visuals().panel_fill)
+            .show(ui, |ui| {
+                self.top_bar(ui);
+                if let Some(message) = self.status.take() {
+                    ui.colored_label(Color32::from_rgb(70, 150, 220), message);
+                    ui.separator();
+                }
+            });
         match self.tab {
             Tab::Viewer => self.viewer_ui(ui),
             Tab::Diff => self.diff_ui(ui),
@@ -779,61 +865,89 @@ impl eframe::App for NJsonApp {
 
 fn diff_source_card(
     ui: &mut egui::Ui,
-    title: &str,
+    left: bool,
     pane: &mut DocumentPane,
     paste_visible: &mut bool,
+    language: Language,
 ) -> (bool, bool) {
+    let title = diff_side_title(language, left);
     let mut open_file = false;
     let mut parsed = false;
     ui.group(|ui| {
         if *paste_visible {
-            ui.heading(format!("{title}を修正"));
+            let (heading, hint) = match language {
+                Language::Japanese => {
+                    (format!("{title}を修正"), format!("{title}のJSONを貼り付け"))
+                }
+                Language::English if left => (
+                    "Fix the left input".to_owned(),
+                    "Paste JSON on the left".to_owned(),
+                ),
+                Language::English => (
+                    "Fix the right input".to_owned(),
+                    "Paste JSON on the right".to_owned(),
+                ),
+            };
+            ui.heading(heading);
             json_text_editor(
                 ui,
                 &mut pane.input,
-                if title.contains("左") {
+                if left {
                     "diff_left_text"
                 } else {
                     "diff_right_text"
                 },
                 240.0,
                 8,
-                &format!("{title}のJSONを貼り付け"),
+                &hint,
             );
             ui.horizontal(|ui| {
-                if ui.button("再解析").clicked() {
-                    pane.parse_input(title);
+                if ui.button(language.text("再解析", "Parse again")).clicked() {
+                    pane.parse_input(title, language);
                     if pane.error.is_none() {
                         *paste_visible = false;
                         parsed = true;
                     }
                 }
-                if ui.button("キャンセル").clicked() {
+                if ui.button(language.text("キャンセル", "Cancel")).clicked() {
                     pane.clear();
                     *paste_visible = false;
                 }
             });
-            show_messages(ui, pane);
         } else {
-            let response = diff_drop_zone(ui, title, pane.document.as_ref());
+            let response = diff_drop_zone(ui, title, pane.document.as_ref(), language);
             if response.clicked() {
                 open_file = true;
             }
             response.context_menu(|ui| {
-                if pane.document.is_some() && ui.button("この側をクリア").clicked() {
+                if pane.document.is_some()
+                    && ui
+                        .button(language.text("この側をクリア", "Clear this side"))
+                        .clicked()
+                {
                     pane.clear();
                     ui.close();
                 }
             });
         }
+        show_messages(ui, pane);
     });
     (open_file, parsed)
+}
+
+fn diff_side_title(language: Language, left: bool) -> &'static str {
+    if left {
+        language.text("比較元（左）", "Original (left)")
+    } else {
+        language.text("比較先（右）", "Modified (right)")
+    }
 }
 
 fn diff_drop_zone(
     ui: &mut egui::Ui,
     title: &str,
     document: Option<&JsonDocument>,
+    language: Language,
 ) -> egui::Response {
     let size = egui::vec2(ui.available_width(), 250.0);
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
@@ -871,14 +985,21 @@ fn diff_drop_zone(
         ui.painter().text(
             center + egui::vec2(0.0, 22.0),
             egui::Align2::CENTER_CENTER,
-            type_summary(&document.value),
+            type_summary(&document.value, language),
             egui::FontId::proportional(14.0),
             visuals.text_color(),
         );
         ui.painter().text(
             center + egui::vec2(0.0, 62.0),
             egui::Align2::CENTER_CENTER,
-            format!("クリック・ドロップ・{SHORTCUT_MODIFIER}+Vで置き換え"),
+            match language {
+                Language::Japanese => {
+                    format!("クリック・ドロップ・{SHORTCUT_MODIFIER}+Vで置き換え")
+                }
+                Language::English => {
+                    format!("Click, drop, or use {SHORTCUT_MODIFIER}+V to replace")
+                }
+            },
             egui::FontId::proportional(13.0),
             visuals.weak_text_color(),
         );
@@ -886,14 +1007,14 @@ fn diff_drop_zone(
         ui.painter().text(
             center + egui::vec2(0.0, 0.0),
             egui::Align2::CENTER_CENTER,
-            "クリックまたはファイルをドロップ",
+            language.text("クリックまたはファイルをドロップ", "Click or drop a file"),
             egui::FontId::proportional(15.0),
             visuals.text_color(),
         );
         ui.painter().text(
             center + egui::vec2(0.0, 34.0),
             egui::Align2::CENTER_CENTER,
-            format!("{SHORTCUT_MODIFIER}+VでJSONを貼り付け"),
+            paste_hint(language),
             egui::FontId::proportional(14.0),
             visuals.weak_text_color(),
         );
@@ -925,7 +1046,7 @@ fn header_tab_button(ui: &mut egui::Ui, selected: bool, label: &str) -> egui::Re
     response
 }
 
-fn json_drop_zone(ui: &mut egui::Ui) -> egui::Response {
+fn json_drop_zone(ui: &mut egui::Ui, language: Language) -> egui::Response {
     let size = ui.available_size().max(egui::vec2(480.0, 320.0));
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
     let hovered = ui.ctx().input(|input| !input.raw.hovered_files.is_empty());
@@ -950,9 +1071,9 @@ fn json_drop_zone(ui: &mut egui::Ui) -> egui::Response {
         center + egui::vec2(0.0, -42.0),
         egui::Align2::CENTER_CENTER,
         if hovered {
-            "ここにドロップして開く"
+            language.text("ここにドロップして開く", "Drop to open")
         } else {
-            "JSONをここへ"
+            language.text("JSONをここへ", "Drop JSON here")
         },
         egui::FontId::proportional(26.0),
         visuals.strong_text_color(),
@@ -960,25 +1081,38 @@ fn json_drop_zone(ui: &mut egui::Ui) -> egui::Response {
     ui.painter().text(
         center + egui::vec2(0.0, 4.0),
         egui::Align2::CENTER_CENTER,
-        "ファイルをドロップ、またはクリックして選択",
+        language.text(
+            "ファイルをドロップ、またはクリックして選択",
+            "Drop a file or click to choose one",
+        ),
         egui::FontId::proportional(16.0),
         visuals.text_color(),
     );
     ui.painter().text(
         center + egui::vec2(0.0, 34.0),
         egui::Align2::CENTER_CENTER,
-        format!("{SHORTCUT_MODIFIER}+VでJSONを貼り付け"),
+        paste_hint(language),
         egui::FontId::proportional(15.0),
         visuals.weak_text_color(),
     );
     ui.painter().text(
         center + egui::vec2(0.0, 64.0),
         egui::Align2::CENTER_CENTER,
-        format!("{SHORTCUT_MODIFIER}+Oでファイルを開く"),
+        match language {
+            Language::Japanese => format!("{SHORTCUT_MODIFIER}+Oでファイルを開く"),
+            Language::English => format!("{SHORTCUT_MODIFIER}+O to open a file"),
+        },
         egui::FontId::proportional(13.0),
         visuals.weak_text_color(),
     );
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+fn paste_hint(language: Language) -> String {
+    match language {
+        Language::Japanese => format!("{SHORTCUT_MODIFIER}+VでJSONを貼り付け"),
+        Language::English => format!("{SHORTCUT_MODIFIER}+V to paste JSON"),
+    }
 }
 
 fn json_text_editor(
@@ -1053,18 +1187,24 @@ fn show_messages(ui: &mut egui::Ui, pane: &DocumentPane) {
     }
 }
 
+#[derive(Clone, Copy)]
+struct TreeSearch<'a> {
+    query: &'a str,
+    case_sensitive: bool,
+    current: Option<&'a str>,
+}
+
 fn show_json_tree(
     ui: &mut egui::Ui,
     label: &str,
     path: &str,
     value: &Value,
-    query: &str,
-    case_sensitive: bool,
-    current_match: Option<&str>,
+    search: TreeSearch<'_>,
+    language: Language,
 ) {
-    let is_match = node_matches(label, value, query, case_sensitive);
-    let is_current = current_match == Some(path);
-    let text = tree_label(label, value);
+    let is_match = node_matches(label, value, search.query, search.case_sensitive);
+    let is_current = search.current == Some(path);
+    let text = tree_label(label, value, language);
     let text = if is_current {
         RichText::new(text)
             .strong()
@@ -1074,7 +1214,8 @@ fn show_json_tree(
     } else {
         RichText::new(text).color(value_color(value))
     };
-    let force_open = current_match
+    let force_open = search
+        .current
         .filter(|current| path_is_ancestor(path, current))
         .map(|_| true);
 
@@ -1091,13 +1232,12 @@ fn show_json_tree(
                             key,
                             &stats::join_path(path, key),
                             child,
-                            query,
-                            case_sensitive,
-                            current_match,
+                            search,
+                            language,
                         );
                     }
                 });
-            tree_context_menu(&response.header_response, path, value);
+            tree_context_menu(&response.header_response, path, value, language);
         }
         Value::Array(values) => {
             let response = egui::CollapsingHeader::new(text)
@@ -1112,44 +1252,59 @@ fn show_json_tree(
                             &format!("[{index}]"),
                             &child_path,
                             child,
-                            query,
-                            case_sensitive,
-                            current_match,
+                            search,
+                            language,
                         );
                     }
                 });
-            tree_context_menu(&response.header_response, path, value);
+            tree_context_menu(&response.header_response, path, value, language);
         }
         _ => {
             let response = ui.label(text);
-            tree_context_menu(&response, path, value);
+            tree_context_menu(&response, path, value, language);
         }
     }
 }
 
-fn tree_context_menu(response: &egui::Response, path: &str, value: &Value) {
+fn tree_context_menu(response: &egui::Response, path: &str, value: &Value, language: Language) {
     response.context_menu(|ui| {
-        if ui.button("値をコピー").clicked() {
+        if ui
+            .button(language.text("値をコピー", "Copy value"))
+            .clicked()
+        {
             ui.ctx().copy_text(primitive_text(value));
             ui.close();
         }
-        if ui.button("ノードをJSONとしてコピー").clicked() {
+        if ui
+            .button(language.text("ノードをJSONとしてコピー", "Copy node as JSON"))
+            .clicked()
+        {
             ui.ctx().copy_text(
                 serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string()),
             );
             ui.close();
         }
-        if ui.button("JSONパスをコピー").clicked() {
+        if ui
+            .button(language.text("JSONパスをコピー", "Copy JSON path"))
+            .clicked()
+        {
             ui.ctx().copy_text(path.to_owned());
             ui.close();
         }
     });
 }
 
-fn tree_label(label: &str, value: &Value) -> String {
+fn tree_label(label: &str, value: &Value, language: Language) -> String {
     match value {
-        Value::Object(map) => format!("{label}  {{…}}  ({}項目)", map.len()),
-        Value::Array(values) => format!("{label}  […]  ({}件)", values.len()),
+        Value::Object(map) => {
+            let count = map.len();
+            let count = match language {
+                Language::Japanese => format!("{count}項目"),
+                Language::English => property_count(count),
+            };
+            format!("{label}  {{…}}  ({count})")
+        }
+        Value::Array(values) => format!("{label}  […]  ({})", item_count(values.len(), language)),
         Value::String(value) => format!("{label}: \"{}\"  string", shorten(value, 160)),
         Value::Number(value) => format!("{label}: {value}  number"),
         Value::Bool(value) => format!("{label}: {value}  boolean"),
@@ -1184,14 +1339,34 @@ fn path_is_ancestor(candidate: &str, current: &str) -> bool {
         .is_some_and(|next| next == '.' || next == '[')
 }
 
-fn type_summary(value: &Value) -> String {
+fn type_summary(value: &Value, language: Language) -> String {
     match value {
-        Value::Object(map) => format!("オブジェクト・{}プロパティ", map.len()),
-        Value::Array(values) => format!("配列・{}件", values.len()),
-        Value::String(_) => "文字列".to_owned(),
-        Value::Number(_) => "数値".to_owned(),
-        Value::Bool(_) => "真偽値".to_owned(),
+        Value::Object(map) => match language {
+            Language::Japanese => format!("オブジェクト・{}プロパティ", map.len()),
+            Language::English => format!("Object · {}", property_count(map.len())),
+        },
+        Value::Array(values) => format!(
+            "{}{}",
+            language.text("配列・", "Array · "),
+            item_count(values.len(), language)
+        ),
+        Value::String(_) => language.text("文字列", "String").to_owned(),
+        Value::Number(_) => language.text("数値", "Number").to_owned(),
+        Value::Bool(_) => language.text("真偽値", "Boolean").to_owned(),
         Value::Null => "null".to_owned(),
+    }
+}
+
+fn property_count(count: usize) -> String {
+    let noun = if count == 1 { "property" } else { "properties" };
+    format!("{count} {noun}")
+}
+
+fn item_count(count: usize, language: Language) -> String {
+    match language {
+        Language::Japanese => format!("{count}件"),
+        Language::English if count == 1 => "1 item".to_owned(),
+        Language::English => format!("{count} items"),
     }
 }
 
@@ -1247,22 +1422,30 @@ fn node_matches(label: &str, value: &Value, query: &str, case_sensitive: bool) -
     }
 }
 
-fn stats_summary(ui: &mut egui::Ui, stats: &JsonStats) {
+fn stats_summary(ui: &mut egui::Ui, stats: &JsonStats, language: Language) {
     egui::Grid::new("stats_summary")
         .num_columns(4)
         .striped(true)
         .show(ui, |ui| {
-            stat_cell(ui, "オブジェクト", stats.objects);
-            stat_cell(ui, "配列", stats.arrays);
+            stat_cell(ui, language.text("オブジェクト", "Objects"), stats.objects);
+            stat_cell(ui, language.text("配列", "Arrays"), stats.arrays);
             ui.end_row();
-            stat_cell(ui, "プロパティ", stats.properties);
-            stat_cell(ui, "文字列", stats.strings);
+            stat_cell(
+                ui,
+                language.text("プロパティ", "Properties"),
+                stats.properties,
+            );
+            stat_cell(ui, language.text("文字列", "Strings"), stats.strings);
             ui.end_row();
-            stat_cell(ui, "数値", stats.numbers);
-            stat_cell(ui, "真偽値", stats.booleans);
+            stat_cell(ui, language.text("数値", "Numbers"), stats.numbers);
+            stat_cell(ui, language.text("真偽値", "Booleans"), stats.booleans);
             ui.end_row();
             stat_cell(ui, "null", stats.nulls);
-            stat_cell(ui, "異なるキー", stats.keys.len());
+            stat_cell(
+                ui,
+                language.text("異なるキー", "Distinct keys"),
+                stats.keys.len(),
+            );
             ui.end_row();
         });
 }
@@ -1272,35 +1455,39 @@ fn stat_cell(ui: &mut egui::Ui, label: &str, value: usize) {
     ui.strong(value.to_string());
 }
 
-fn aggregate_summary(ui: &mut egui::Ui, aggregate: &Aggregate) {
+fn aggregate_summary(ui: &mut egui::Ui, aggregate: &Aggregate, language: Language) {
     ui.add_space(8.0);
     egui::Grid::new("aggregate_summary")
         .num_columns(2)
         .striped(true)
         .show(ui, |ui| {
-            ui.label("有効件数");
+            ui.label(language.text("有効件数", "Valid values"));
             ui.strong(aggregate.valid_count.to_string());
             ui.end_row();
-            ui.label("除外件数");
+            ui.label(language.text("除外件数", "Excluded values"));
             ui.label(aggregate.excluded_count.to_string());
             ui.end_row();
-            ui.label("合計");
+            ui.label(language.text("合計", "Sum"));
             ui.strong(format_number(aggregate.sum));
             ui.end_row();
-            ui.label("平均");
+            ui.label(language.text("平均", "Average"));
             ui.strong(format_optional_number(aggregate.average));
             ui.end_row();
-            ui.label("最小");
+            ui.label(language.text("最小", "Minimum"));
             ui.strong(format_optional_number(aggregate.minimum));
             ui.end_row();
-            ui.label("最大");
+            ui.label(language.text("最大", "Maximum"));
             ui.strong(format_optional_number(aggregate.maximum));
             ui.end_row();
         });
 }
 
-fn array_label(array: &ArrayInfo) -> String {
-    format!("{}（{}件）", array.path, array.length)
+fn array_label(array: &ArrayInfo, language: Language) -> String {
+    let count = item_count(array.length, language);
+    match language {
+        Language::Japanese => format!("{}（{count}）", array.path),
+        Language::English => format!("{} ({count})", array.path),
+    }
 }
 
 fn format_number(number: f64) -> String {
@@ -1315,18 +1502,20 @@ fn format_optional_number(number: Option<f64>) -> String {
     number.map(format_number).unwrap_or_else(|| "—".to_owned())
 }
 
-fn diff_summary_text(differences: &[Difference]) -> String {
+fn diff_summary_text(differences: &[Difference], language: Language) -> String {
     let summary = diff::summarize(differences);
-    let mut text = format!(
-        "nJSON-Viewer 差分概要\n追加: {} / 削除: {} / 変更: {}\n",
-        summary.added, summary.removed, summary.changed
-    );
+    let mut text = match language {
+        Language::Japanese => format!(
+            "nJSON-Viewer 差分概要\n追加: {} / 削除: {} / 変更: {}\n",
+            summary.added, summary.removed, summary.changed
+        ),
+        Language::English => format!(
+            "nJSON-Viewer comparison summary\nAdded: {} / Removed: {} / Changed: {}\n",
+            summary.added, summary.removed, summary.changed
+        ),
+    };
     for difference in differences {
-        let kind = match difference.kind {
-            DifferenceKind::Added => "追加",
-            DifferenceKind::Removed => "削除",
-            DifferenceKind::Changed => "変更",
-        };
+        let (kind, _) = difference_style(difference.kind, language);
         text.push_str(&format!(
             "[{kind}] {} | {} -> {}\n",
             difference.path,
@@ -1335,6 +1524,14 @@ fn diff_summary_text(differences: &[Difference]) -> String {
         ));
     }
     text
+}
+
+fn difference_style(kind: DifferenceKind, language: Language) -> (&'static str, Color32) {
+    match kind {
+        DifferenceKind::Added => (language.text("追加", "Added"), added_color()),
+        DifferenceKind::Removed => (language.text("削除", "Removed"), removed_color()),
+        DifferenceKind::Changed => (language.text("変更", "Changed"), changed_color()),
+    }
 }
 
 fn shorten(value: &str, length: usize) -> String {
